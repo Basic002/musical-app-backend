@@ -3,6 +3,7 @@ import { mapper } from '../../models/index.mapper.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { computePopularity, applyDemandBonus } from './popularity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -274,6 +275,7 @@ const ANCILLARY_PATTERNS = [
   /\bpackages?\b/i,
   /\bupgrades?\b/i,
   /\bhospitality\b/i,
+  /\bprestations?\b/i, // offres d'hospitalité (« PRESTATION HOSPITALITE ... »)
   /\bcartes?[\s-]cadeaux?\b/i,
   /\bgift\s?cards?\b/i,
   /\bvestiaires?\b/i,
@@ -441,6 +443,8 @@ export async function fetchTicketmasterEvents(todayStr) {
       ticketUrl = `https://www.ticketmaster.fr/fr/recherche?keyword=${encodeURIComponent(e.name)}`;
     }
 
+    const { popularity, artistId } = computePopularity(e, venueName);
+
     return formatEvent({
       id: 'tm_fr_' + String(e.id),
       name: e.name,
@@ -453,10 +457,13 @@ export async function fetchTicketmasterEvents(todayStr) {
       longitude: lng,
       images: [{ url: bestImg }],
       url: ticketUrl,
-      description: e.info || e.pleaseNote || "Concert officiel en direct de Ticketmaster France."
+      description: e.info || e.pleaseNote || "Concert officiel en direct de Ticketmaster France.",
+      popularity,
+      artistId
     });
   }).filter(Boolean);
 
+  applyDemandBonus(formatted);
   console.log(`🌐 Ticketmaster France : ${formatted.length} concerts réels extraits.`);
   return formatted;
 }
