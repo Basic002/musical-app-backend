@@ -7,6 +7,7 @@ import helmet from 'helmet';
 import connectDB from './config/mongoDB.js';
 import { SESSION_SECRET, isProd } from './config/secret.js';
 import { apiLimiter } from './config/rateLimit.js';
+import { authenticate, SESSION_TTL_MS } from './config/auth.js';
 import router from './routes/index.js';
 import { initializeEventsCache } from './module/events/events.services.js';
 
@@ -77,34 +78,16 @@ app.use(session({
     secure: isProd, // true en HTTPS de production
     httpOnly: true,
     sameSite: isProd ? 'none' : 'lax', // 'none' obligatoire pour cross-site github.io -> onrender.com
-    maxAge: 1000 * 60 * 60 * 24 * 7 // 7 jours
+    maxAge: SESSION_TTL_MS // 7 jours, comme les sessions en base
   }
 }));
 
-// Import du gestionnaire de jetons hybrides pour les navigateurs qui bloquent les cookies tiers
-import { verifyToken } from './config/token.js';
-
-// Middleware d'authentification hybride (Session Cookie + Bearer Token)
-app.use((req, res, next) => {
-  if (!req.session) {
-    req.session = {};
-  }
-  if (!req.session.userId) {
-    const authHeader = req.headers.authorization || req.headers['x-auth-token'];
-    if (authHeader) {
-      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-      const verifiedUserId = verifyToken(token);
-      if (verifiedUserId) {
-        req.session.userId = verifiedUserId;
-      }
-    }
-  }
-  next();
-});
+// Authentification hybride (jeton Bearer ou cookie de session), vérifiée en base à chaque requête
+app.use(authenticate);
 
 // Route de santé API (ping)
 app.get('/api/health', (req, res) => {
-  res.json({ success: true, message: "API opérationnelle ✦", session: !!req.session?.userId });
+  res.json({ success: true, message: "API opérationnelle ✦", session: !!req.userId });
 });
 
 // Diagnostic : renvoie au visiteur sa propre IP telle que vue par le serveur
