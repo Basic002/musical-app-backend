@@ -4,6 +4,7 @@ import cors from 'cors';
 import compression from 'compression';
 import session from 'express-session';
 import connectDB from './config/mongoDB.js';
+import { SESSION_SECRET, isProd } from './config/secret.js';
 import router from './routes/index.js';
 import { initializeEventsCache } from './module/events/events.services.js';
 
@@ -17,47 +18,31 @@ app.use(compression());
 connectDB();
 initializeEventsCache();
 
-// Détection de l'environnement de production ou hébergement cloud
-const isProd = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
-
 // Toujours faire confiance au proxy pour HTTPS sur Render / Cloudflare
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
-// CORS universel et permissif pour le dev local, GitHub Pages et plateformes cloud
-const allowedOrigins = [
-  'https://basic002.github.io',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:5000',
-  'http://127.0.0.1:5000'
-];
-if (process.env.FRONTEND_URL) {
-  allowedOrigins.push(process.env.FRONTEND_URL.replace(/\/$/, ''));
+// CORS : liste blanche stricte d'origines exactes (jamais de suffixe ni de joker,
+// car les cookies de session sont envoyés en cross-site)
+const allowedOrigins = new Set(['https://basic002.github.io']);
+if (!isProd) {
+  ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:5000', 'http://127.0.0.1:5000']
+    .forEach(o => allowedOrigins.add(o));
 }
+// Origines supplémentaires séparées par des virgules (ex: FRONTEND_URL=https://mon-front.vercel.app)
+(process.env.FRONTEND_URL || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/$/, ''))
+  .filter(Boolean)
+  .forEach(o => allowedOrigins.add(o));
 
 app.use(cors({
   origin: (origin, callback) => {
-    // Si pas d'origine (ex: curl, postman, SSR, requêtes serveur à serveur), autoriser
+    // Pas d'en-tête Origin (curl, Postman, serveur à serveur) : le CORS ne s'applique pas
     if (!origin) return callback(null, true);
 
-    const cleanOrigin = origin.replace(/\/$/, '');
-
-    // Autoriser explicitement les origines autorisées et les domaines GitHub Pages / Render / Localhost
-    if (
-      cleanOrigin.startsWith('http://localhost') ||
-      cleanOrigin.startsWith('http://127.0.0.1') ||
-      cleanOrigin.endsWith('github.io') ||
-      cleanOrigin.includes('github.io') ||
-      cleanOrigin.endsWith('onrender.com') ||
-      cleanOrigin.endsWith('vercel.app') ||
-      cleanOrigin.endsWith('netlify.app') ||
-      allowedOrigins.includes(cleanOrigin)
-    ) {
-      return callback(null, true);
-    }
-
-    // Autoriser pour éviter tout blocage utilisateur
-    return callback(null, true);
+    // Origine exacte autorisée -> en-têtes CORS ; sinon aucun en-tête, le navigateur bloque
+    return callback(null, allowedOrigins.has(origin.replace(/\/$/, '')));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
@@ -72,7 +57,7 @@ app.use(express.json());
 // Configuration de la Session Express
 app.use(session({
   name: 'musical_app_sid',
-  secret: process.env.SESSION_SECRET || 'musical_app_secret_goth_vibes_2026', 
+  secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   proxy: true,

@@ -56,6 +56,11 @@ SESSION_SECRET=votre_cle_secrete_de_session
 FRONTEND_URL=https://basic002.github.io
 ```
 
+> 🔐 **`SESSION_SECRET` est obligatoire en production** (le serveur refuse de démarrer sans lui) et doit faire au moins 32 caractères aléatoires. Générez-le avec :
+> `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
+>
+> **CORS** : seules les origines exactes listées sont autorisées (`https://basic002.github.io`, plus `localhost` hors production). Ajoutez d'autres front-ends dans `FRONTEND_URL`, séparés par des virgules.
+
 ---
 
 ## 💻 Démarrage Local
@@ -79,5 +84,5 @@ npm start
 2. Configurez :
    - **Build Command** : `npm install`
    - **Start Command** : `npm start`
-3. Renseignez les variables d'environnement (`MONGO_URI`, `TICKETMASTER_API_KEY`, `SESSION_SECRET`, `NODE_ENV=production`).
+3. Renseignez les variables d'environnement (`MONGO_URI`, `TICKETMASTER_API_KEY`, `SESSION_SECRET` — obligatoire, 32 caractères minimum —, `NODE_ENV=production`).
 4. Dans **MongoDB Atlas > Network Access**, ajoutez l'IP `0.0.0.0/0` pour autoriser les connexions depuis Render.
