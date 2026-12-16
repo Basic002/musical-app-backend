@@ -201,10 +201,19 @@ function saveCacheToFile(data) {
 }
 
 // État du cache mémoire
+// Date réelle de la dernière synchronisation enregistrée dans le cache (0 si inconnue :
+// un cache sans date, comme celui livré dans le dépôt, est considéré comme périmé)
+const cacheTimestamp = (data) => {
+  const t = Date.parse(data?.updatedAt ?? '');
+  return Number.isFinite(t) ? t : 0;
+};
+
 let cachedData = loadCacheFromFile();
-let lastCacheTime = cachedData ? Date.now() : 0;
+let lastCacheTime = cacheTimestamp(cachedData);
 let isRefreshing = false;
-const CACHE_TTL = 20 * 60 * 1000; // 20 minutes avant réactualisation en tâche de fond
+// 6 heures : la collecte complète Ticketmaster coûte ~100-200 requêtes (quota gratuit :
+// 5000/jour) et les concerts sont annoncés des semaines à l'avance
+const CACHE_TTL = 6 * 60 * 60 * 1000;
 
 // Extraction des événements MongoDB
 async function fetchMongoEvents(todayStr) {
@@ -245,55 +254,141 @@ async function fetchMongoEvents(todayStr) {
   return localFormatted;
 }
 
-// Extraction optimisée Ticketmaster avec gestion stricte du quota (max 4 req/sec)
-async function fetchTicketmasterEvents(todayStr, nowIso) {
+// ─── Ticketmaster : collecte du catalogue complet ──────────────────────────────
+// L'API ne renvoie jamais plus de 1000 résultats par recherche (size * page < 1000).
+// Une seule recherche triée par date ne couvrait donc que les 2-3 semaines à venir.
+// On découpe la période en fenêtres (un mois, puis plus fin si nécessaire) pour que
+// chaque recherche reste sous cette limite : tous les concerts sont récupérés,
+// y compris les grandes tournées et festivals annoncés des mois à l'avance.
+const TM_BASE_URL = 'https://app.ticketmaster.com/discovery/v2/events.json';
+const TM_PAGE_SIZE = 200;
+const TM_MAX_RESULTS = 1000;
+const TM_MONTHS_AHEAD = 18;           // fenêtres mensuelles sur 18 mois...
+const TM_FAR_FUTURE_YEARS = 5;        // ...puis une dernière fenêtre jusqu'à 5 ans
+const TM_MIN_INTERVAL_MS = 250;       // ≤ 4 requêtes/s (limite Ticketmaster : 5/s)
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Offres annexes vendues comme des « événements » (pas des concerts)
+const ANCILLARY_PATTERNS = [
+  /\bparkings?\b/i,
+  /\bpackages?\b/i,
+  /\bupgrades?\b/i,
+  /\bhospitality\b/i,
+  /\bcartes?[\s-]cadeaux?\b/i,
+  /\bgift\s?cards?\b/i,
+  /\bvestiaires?\b/i,
+  /\bnavettes?\b/i,
+  /\bvip\s(experience|expérience|lounge)\b/i,
+  /\b(experience|expérience)\svip\b/i
+];
+export const isAncillaryOffer = (name = '') => ANCILLARY_PATTERNS.some(re => re.test(name));
+
+const tmDateTime = (ms) => new Date(ms).toISOString().split('.')[0] + 'Z';
+
+let tmLastCallAt = 0;
+
+// Requête Ticketmaster espacée (quota), avec nouvelles tentatives en cas de 429 ou d'erreur réseau
+async function tmRequest(params, stats) {
+  const url = `${TM_BASE_URL}?${new URLSearchParams(params)}`;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const wait = tmLastCallAt + TM_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    tmLastCallAt = Date.now();
+    stats.calls++;
+    try {
+      const res = await fetch(url, {
+        headers: { 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (res.status === 429) {
+        await sleep(1500 * attempt);
+        continue;
+      }
+      if (!res.ok) break;
+      return await res.json();
+    } catch {
+      await sleep(500 * attempt);
+    }
+  }
+  stats.errors++;
+  return null;
+}
+
+// Récupère tous les concerts d'une fenêtre [start, end[ ; la coupe en deux si elle dépasse 1000 résultats
+async function collectTicketmasterWindow(baseParams, start, end, out, stats) {
+  const params = {
+    ...baseParams,
+    startDateTime: tmDateTime(start),
+    endDateTime: tmDateTime(end),
+    size: TM_PAGE_SIZE,
+    page: 0
+  };
+  const first = await tmRequest(params, stats);
+  if (!first) return;
+
+  const total = first.page?.totalElements ?? 0;
+  if (total > TM_MAX_RESULTS && end - start > DAY_MS) {
+    const middle = start + Math.floor((end - start) / 2);
+    await collectTicketmasterWindow(baseParams, start, middle, out, stats);
+    await collectTicketmasterWindow(baseParams, middle, end, out, stats);
+    return;
+  }
+  if (total > TM_MAX_RESULTS) stats.truncated += total - TM_MAX_RESULTS;
+
+  out.push(...(first._embedded?.events || []));
+  const pages = Math.min(first.page?.totalPages ?? 1, TM_MAX_RESULTS / TM_PAGE_SIZE);
+  for (let page = 1; page < pages; page++) {
+    const data = await tmRequest({ ...params, page }, stats);
+    out.push(...(data?._embedded?.events || []));
+  }
+}
+
+/**
+ * Concerts Ticketmaster France sur 18 mois (et au-delà).
+ * Renvoie null si l'API a totalement échoué, pour conserver le cache précédent.
+ */
+export async function fetchTicketmasterEvents(todayStr) {
   const apiKey = process.env.TICKETMASTER_API_KEY;
   if (!apiKey) return [];
 
-  const cleanKey = apiKey.trim();
-  const rawEvents = [];
+  const baseParams = {
+    apikey: apiKey.trim(),
+    countryCode: 'FR',
+    locale: '*',
+    classificationName: 'Music',
+    sort: 'date,asc'
+  };
+  const stats = { calls: 0, errors: 0, truncated: 0 };
+  const startedAt = Date.now();
+  const collected = [];
 
-  // Pages nationales musique (size=200 par page)
-  const nationalPages = [0, 1, 2, 3, 4, 5, 6, 7]; // Jusqu'à 1600 concerts nationaux
-  
-  // Villes clés françaises avec leurs spécificités
-  const regionalCities = [
-    'Paris', 'Lyon', 'Marseille', 'Lille', 'Bordeaux', 'Nantes', 'Toulouse', 
-    'Strasbourg', 'Nancy', 'Maxeville', 'Metz', 'Amneville', 'Montpellier', 
-    'Nice', 'Rennes', 'Reims', 'Dijon', 'Grenoble', 'Rouen', 'Toulon'
-  ];
+  // 1. Fenêtres mensuelles, puis une fenêtre « lointaine »
+  const now = Date.now();
+  let windowStart = now;
+  for (let month = 1; month <= TM_MONTHS_AHEAD; month++) {
+    const end = new Date(now);
+    end.setUTCMonth(end.getUTCMonth() + month);
+    await collectTicketmasterWindow(baseParams, windowStart, end.getTime(), collected, stats);
+    windowStart = end.getTime();
+  }
+  const farEnd = new Date(now);
+  farEnd.setUTCFullYear(farEnd.getUTCFullYear() + TM_FAR_FUTURE_YEARS);
+  await collectTicketmasterWindow(baseParams, windowStart, farEnd.getTime(), collected, stats);
 
-  // 1. Récupération des pages nationales par paires avec temporisation
-  for (let i = 0; i < nationalPages.length; i += 2) {
-    const p1 = nationalPages[i];
-    const p2 = nationalPages[i + 1];
-    const urls = [
-      `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${cleanKey}&countryCode=FR&locale=*&classificationName=Music&size=200&page=${p1}&sort=date,asc&startDateTime=${nowIso}`,
-      p2 !== undefined ? `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${cleanKey}&countryCode=FR&locale=*&classificationName=Music&size=200&page=${p2}&sort=date,asc&startDateTime=${nowIso}` : null
-    ].filter(Boolean);
-
-    const batch = await Promise.all(urls.map(u => safeFetch(u)));
-    batch.forEach(d => {
-      if (d?._embedded?.events) rawEvents.push(...d._embedded.events);
-    });
-    await sleep(220); // Pause pour respecter scrupuleusement la limite de 5 req/s
+  if (collected.length === 0 && stats.errors > 0) {
+    console.warn(`⚠️ Ticketmaster indisponible (${stats.errors} erreurs) : cache précédent conservé.`);
+    return null;
   }
 
-  // 2. Récupération ciblée des villes régionales par paires
-  for (let i = 0; i < regionalCities.length; i += 2) {
-    const c1 = regionalCities[i];
-    const c2 = regionalCities[i + 1];
-    const urls = [
-      `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${cleanKey}&countryCode=FR&locale=*&city=${encodeURIComponent(c1)}&size=100&sort=date,asc&startDateTime=${nowIso}`,
-      c2 !== undefined ? `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${cleanKey}&countryCode=FR&locale=*&city=${encodeURIComponent(c2)}&size=100&sort=date,asc&startDateTime=${nowIso}` : null
-    ].filter(Boolean);
-
-    const batch = await Promise.all(urls.map(u => safeFetch(u)));
-    batch.forEach(d => {
-      if (d?._embedded?.events) rawEvents.push(...d._embedded.events);
-    });
-    await sleep(220);
-  }
+  // 2. Dédoublonnage (fenêtres jointives) et retrait des offres annexes
+  const unique = [...new Map(collected.map(e => [e.id, e])).values()];
+  const rawEvents = unique.filter(e => !isAncillaryOffer(e.name));
+  console.log(
+    `🎫 Ticketmaster : ${stats.calls} requêtes en ${Math.round((Date.now() - startedAt) / 1000)} s, ` +
+    `${unique.length} événements, ${unique.length - rawEvents.length} offres annexes retirées` +
+    (stats.errors ? `, ${stats.errors} requêtes en échec` : '') +
+    (stats.truncated ? `, ${stats.truncated} non récupérés (journée > 1000 concerts)` : '')
+  );
 
   // 3. Traitement et géoréférencement intelligent
   const formatted = rawEvents.map(e => {
@@ -469,15 +564,15 @@ export const refreshEventsInBackground = async () => {
 
   try {
     const todayStr = new Date().toISOString().split('T')[0];
-    const nowIso = new Date().toISOString().split('.')[0] + 'Z';
 
     console.log("\n🔄 [SYNCHRO] Début de l'actualisation complète des concerts en arrière-plan...");
 
     // 1. Événements BDD locaux
     const localEvents = await fetchMongoEvents(todayStr);
 
-    // 2. Ticketmaster France
-    const ticketmasterEvents = await fetchTicketmasterEvents(todayStr, nowIso);
+    // 2. Ticketmaster France (en cas de panne totale, on garde les concerts déjà connus)
+    const ticketmasterEvents = (await fetchTicketmasterEvents(todayStr))
+      ?? (cachedData?.apiEvents || []).filter(evt => String(evt.id).startsWith('tm_fr_'));
 
     // 3. OpenDataSoft Culture
     const openDataEvents = await fetchOpenDataSoftEvents(todayStr);
@@ -518,10 +613,11 @@ export const refreshEventsInBackground = async () => {
 
     // Mise à jour du cache mémoire et disque
     cachedData = {
+      updatedAt: new Date().toISOString(),
       localEvents,
       apiEvents: allEvents
     };
-    lastCacheTime = Date.now();
+    lastCacheTime = cacheTimestamp(cachedData);
     saveCacheToFile(cachedData);
 
   } catch (err) {
@@ -538,7 +634,8 @@ export const initializeEventsCache = () => {
     cachedData = loadCacheFromFile();
   }
 
-  // 2. Si le cache est absent ou trop vieux (> 30min), lancer le refresh en arrière-plan
+  // 2. Si le cache est absent ou trop vieux (> 6 h), lancer le refresh en arrière-plan
+  lastCacheTime = cacheTimestamp(cachedData);
   const needsRefresh = !cachedData || (Date.now() - lastCacheTime > CACHE_TTL);
   if (needsRefresh) {
     setTimeout(() => {
@@ -546,10 +643,10 @@ export const initializeEventsCache = () => {
     }, 1000); // 1 seconde après le démarrage pour laisser le serveur écouter
   }
 
-  // 3. Rafraîchissement récurrent toutes les 30 minutes
+  // 3. Rafraîchissement récurrent toutes les 6 heures
   setInterval(() => {
     refreshEventsInBackground();
-  }, 30 * 60 * 1000);
+  }, CACHE_TTL);
 };
 
 // Service appelé par le contrôleur GET /api/events
@@ -568,7 +665,7 @@ export const getEventsService = async () => {
   const fileCache = loadCacheFromFile();
   if (fileCache && fileCache.apiEvents && fileCache.apiEvents.length > 0) {
     cachedData = fileCache;
-    lastCacheTime = Date.now();
+    lastCacheTime = cacheTimestamp(fileCache);
     refreshEventsInBackground();
     return cachedData;
   }
