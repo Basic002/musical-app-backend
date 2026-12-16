@@ -1,0 +1,20 @@
+# Garde le serveur Render (offre gratuite) éveillé.
+# Render endort le service après 15 minutes sans visite ; le visiteur suivant attend
+# alors environ une minute que le serveur redémarre. Un appel toutes les 10 minutes
+# l'évite. Un seul service allumé en permanence tient dans les 750 h gratuites par mois.
+name: Garder le serveur éveillé
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Appeler /api/health
+        run: curl --fail --silent --show-error --max-time 120 --retry 2 --retry-delay 10 https://musical-app-backend.onrender.com/api/health

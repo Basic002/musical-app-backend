@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { computePopularity, applyDemandBonus } from './popularity.js';
+import { buildEventsPayload } from './events.payload.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -435,7 +436,10 @@ export async function fetchTicketmasterEvents(todayStr) {
     const eventDate = e.dates?.start?.localDate;
     if (eventDate && eventDate < todayStr) return null;
 
-    const bestImgObj = e.images?.find(img => img.ratio === '16_9' && img.width >= 500) || e.images?.[0];
+    // Plus petite image 16:9 d'au moins 640 px : assez nette pour les cartes (≈ 300 px
+    // affichés, écrans Retina) sans télécharger les versions de 2048 px
+    const wideImages = (e.images || []).filter(img => img.ratio === '16_9' && img.width >= 640);
+    const bestImgObj = wideImages.sort((a, b) => a.width - b.width)[0] || e.images?.[0];
     const bestImg = bestImgObj?.url || "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=800&q=80";
 
     let ticketUrl = e.url;
@@ -626,6 +630,8 @@ export const refreshEventsInBackground = async () => {
     };
     lastCacheTime = cacheTimestamp(cachedData);
     saveCacheToFile(cachedData);
+    // Réponse HTTP préparée tout de suite, pour que la prochaine visite n'attende pas
+    buildEventsPayload(cachedData).catch(err => console.warn("⚠️ Préparation de la réponse des concerts :", err.message));
 
   } catch (err) {
     console.error("❌ Erreur pendant le rafraîchissement des événements :", err);
@@ -639,6 +645,10 @@ export const initializeEventsCache = () => {
   // 1. Vérifier si un cache fichier existe déjà
   if (!cachedData) {
     cachedData = loadCacheFromFile();
+  }
+
+  if (cachedData) {
+    buildEventsPayload(cachedData).catch(err => console.warn("⚠️ Préparation de la réponse des concerts :", err.message));
   }
 
   // 2. Si le cache est absent ou trop vieux (> 6 h), lancer le refresh en arrière-plan
@@ -682,3 +692,6 @@ export const getEventsService = async () => {
   await refreshEventsInBackground();
   return cachedData || { localEvents: [], apiEvents: [] };
 };
+
+// Réponse GET /api/events (JSON compressé + ETag), préparée une fois par version du cache
+export const getEventsPayload = async () => buildEventsPayload(await getEventsService());
