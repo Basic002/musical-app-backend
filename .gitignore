@@ -6,3 +6,6 @@ node_modules/
 
 # Fichiers de logs de npm
 npm-debug.log*
+
+# Catalogue des concerts généré au démarrage (copie locale, jamais versionnée)
+data/events_cache.json

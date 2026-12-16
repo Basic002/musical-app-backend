@@ -212,7 +212,9 @@ const cacheTimestamp = (data) => {
 
 let cachedData = loadCacheFromFile();
 let lastCacheTime = cacheTimestamp(cachedData);
-let isRefreshing = false;
+// Actualisation en cours, partagée : les requêtes qui arrivent pendant ce temps
+// attendent la même collecte au lieu d'en lancer une autre
+let refreshPromise = null;
 // 6 heures : la collecte complète Ticketmaster coûte ~100-200 requêtes (quota gratuit :
 // 5000/jour) et les concerts sont annoncés des semaines à l'avance
 const CACHE_TTL = 6 * 60 * 60 * 1000;
@@ -569,10 +571,14 @@ async function fetchOpenDataSoftEvents(todayStr) {
 }
 
 // Fonction centrale de rafraîchissement asynchrone (stale-while-revalidate)
-export const refreshEventsInBackground = async () => {
-  if (isRefreshing) return;
-  isRefreshing = true;
+export const refreshEventsInBackground = () => {
+  if (!refreshPromise) {
+    refreshPromise = runRefresh().finally(() => { refreshPromise = null; });
+  }
+  return refreshPromise;
+};
 
+const runRefresh = async () => {
   try {
     const todayStr = new Date().toISOString().split('T')[0];
 
@@ -635,8 +641,6 @@ export const refreshEventsInBackground = async () => {
 
   } catch (err) {
     console.error("❌ Erreur pendant le rafraîchissement des événements :", err);
-  } finally {
-    isRefreshing = false;
   }
 };
 
@@ -657,7 +661,7 @@ export const initializeEventsCache = () => {
   if (needsRefresh) {
     setTimeout(() => {
       refreshEventsInBackground();
-    }, 1000); // 1 seconde après le démarrage pour laisser le serveur écouter
+    }, 0); // juste après le démarrage, sans bloquer l'ouverture du port
   }
 
   // 3. Rafraîchissement récurrent toutes les 6 heures
@@ -672,7 +676,7 @@ export const getEventsService = async () => {
   // 1. Si le cache mémoire est disponible, le renvoyer instantanément
   if (cachedData && cachedData.apiEvents && cachedData.apiEvents.length > 0) {
     // Si le cache a expiré, déclencher le rafraîchissement en tâche de fond (stale-while-revalidate)
-    if (Date.now() - lastCacheTime > CACHE_TTL && !isRefreshing) {
+    if (Date.now() - lastCacheTime > CACHE_TTL && !refreshPromise) {
       refreshEventsInBackground();
     }
     return cachedData;
@@ -687,10 +691,16 @@ export const getEventsService = async () => {
     return cachedData;
   }
 
-  // 3. Cas de tout premier démarrage sans fichier cache : faire une synchro rapide
-  console.log("⚡ Aucun cache disponible, synchronisation immédiate...");
+  // 3. Démarrage sans aucun cache (cas normal après un déploiement sur Render) :
+  //    on attend la collecte en cours, partagée avec les autres requêtes
+  console.log("⚡ Aucun cache disponible, attente de la synchronisation...");
   await refreshEventsInBackground();
-  return cachedData || { localEvents: [], apiEvents: [] };
+  if (cachedData?.apiEvents?.length > 0) return cachedData;
+
+  // Collecte impossible : on le signale plutôt que de renvoyer une liste vide
+  const error = new Error("Catalogue des concerts pas encore disponible");
+  error.status = 503;
+  throw error;
 };
 
 // Réponse GET /api/events (JSON compressé + ETag), préparée une fois par version du cache

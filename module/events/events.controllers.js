@@ -21,6 +21,14 @@ export const getAllEvents = async (req, res) => {
         const body = encoding === 'br' ? payload.br : encoding === 'gzip' ? payload.gzip : payload.json;
         return res.status(200).send(body);
     } catch (error) {
+        // 503 : le serveur vient de démarrer et n'a pas encore pu collecter les concerts
+        if (error.status === 503) {
+            res.set('Retry-After', '30');
+            return res.status(503).json({
+                success: false,
+                message: "Le catalogue des concerts est en cours de chargement, réessayez dans quelques instants."
+            });
+        }
         console.error("Erreur dans le contrôleur des événements :", error);
         res.status(500).json({
             success: false,
