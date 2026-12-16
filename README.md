@@ -90,3 +90,4 @@ npm start
    - **Start Command** : `npm start`
 3. Renseignez les variables d'environnement (`MONGO_URI`, `TICKETMASTER_API_KEY`, `SESSION_SECRET` — obligatoire, 32 caractères minimum —, `NODE_ENV=production`).
 4. Dans **MongoDB Atlas > Network Access**, ajoutez l'IP `0.0.0.0/0` pour autoriser les connexions depuis Render.
+5. Sur l'offre gratuite, Render endort le service après 15 minutes sans visite (environ une minute d'attente au réveil). Le workflow `.github/workflows/keep-awake.yml` appelle `/api/health` toutes les 10 minutes pour l'éviter ; il se désactive depuis l'onglet **Actions** de GitHub. GitHub suspend aussi ce type de workflow après 60 jours sans activité sur le dépôt.
