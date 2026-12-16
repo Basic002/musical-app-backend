@@ -1,5 +1,6 @@
 import express from 'express';
 import * as usersControllers from './users.controllers.js';
+import { passwordLimiter } from '../../config/rateLimit.js';
 
 const router = express.Router();
 
@@ -10,7 +11,7 @@ router.get('/profile', usersControllers.getProfile);
 router.put('/profile', usersControllers.updateProfile);
 
 // Modifier son mot de passe
-router.put('/password', usersControllers.updatePassword);
+router.put('/password', passwordLimiter, usersControllers.updatePassword);
 
 // Supprimer son compte
 router.delete('/profile', usersControllers.deleteUser);

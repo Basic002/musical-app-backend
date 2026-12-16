@@ -3,8 +3,10 @@ import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
 import session from 'express-session';
+import helmet from 'helmet';
 import connectDB from './config/mongoDB.js';
 import { SESSION_SECRET, isProd } from './config/secret.js';
+import { apiLimiter } from './config/rateLimit.js';
 import router from './routes/index.js';
 import { initializeEventsCache } from './module/events/events.services.js';
 
@@ -18,9 +20,16 @@ app.use(compression());
 connectDB();
 initializeEventsCache();
 
-// Toujours faire confiance au proxy pour HTTPS sur Render / Cloudflare
-app.set('trust proxy', 1);
+// Nombre de proxys de confiance devant l'application (Render / Cloudflare).
+// Détermine req.ip, donc la clé des limites de débit : vérifiable via GET /api/health/ip.
+// Ne jamais mettre `true` : l'IP deviendrait falsifiable via X-Forwarded-For.
+const trustProxyHops = Number.parseInt(process.env.TRUST_PROXY ?? '1', 10);
+app.set('trust proxy', Number.isInteger(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 1);
 app.disable('x-powered-by');
+
+// En-têtes de sécurité HTTP (CSP, HSTS, nosniff, X-Frame-Options, Referrer-Policy...).
+// L'API ne renvoie que du JSON : la CSP par défaut de helmet, très stricte, convient.
+app.use(helmet());
 
 // CORS : liste blanche stricte d'origines exactes (jamais de suffixe ni de joker,
 // car les cookies de session sont envoyés en cross-site)
@@ -51,6 +60,9 @@ app.use(cors({
 
 // Répondre directement aux requêtes préliminaires OPTIONS (preflight CORS)
 // Note: Dans Express 5, app.use(cors(...)) intercepte déjà automatiquement toutes les requêtes OPTIONS sans avoir besoin de app.options('*')
+
+// Limite globale de requêtes par IP (placée après CORS pour que le front puisse lire la réponse 429)
+app.use('/api', apiLimiter);
 
 app.use(express.json());
 
@@ -93,6 +105,12 @@ app.use((req, res, next) => {
 // Route de santé API (ping)
 app.get('/api/health', (req, res) => {
   res.json({ success: true, message: "API opérationnelle ✦", session: !!req.session?.userId });
+});
+
+// Diagnostic : renvoie au visiteur sa propre IP telle que vue par le serveur
+// (sert à vérifier le réglage TRUST_PROXY, donc le bon fonctionnement des limites de débit)
+app.get('/api/health/ip', (req, res) => {
+  res.json({ success: true, ip: req.ip });
 });
 
 // Branchement des routes principales
