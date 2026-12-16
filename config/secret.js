@@ -4,10 +4,11 @@ import crypto from 'crypto';
 export const isProd = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
 
 /**
- * Secret utilisé pour signer les cookies de session et les jetons d'authentification.
+ * Secret utilisé pour signer le cookie de session (les jetons Bearer, eux, sont des
+ * valeurs aléatoires vérifiées en base : voir config/auth.js).
  * - En production : SESSION_SECRET est OBLIGATOIRE (le serveur refuse de démarrer sinon).
  * - En développement : un secret aléatoire est généré à chaque démarrage si absent
- *   (les sessions et jetons locaux sont alors invalidés à chaque redémarrage).
+ *   (les cookies de session locaux sont alors invalidés à chaque redémarrage).
  * Ne jamais mettre de valeur par défaut en dur : elle serait publique dans le dépôt.
  */
 const resolveSecret = () => {

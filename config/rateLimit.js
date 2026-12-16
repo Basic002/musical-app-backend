@@ -73,6 +73,6 @@ export const passwordLimiter = rateLimit({
   windowMs: 15 * MINUTE,
   limit: 5,
   skipSuccessfulRequests: true,
-  keyGenerator: (req) => (req.session?.userId ? `user:${req.session.userId}` : `ip:${ipKey(req)}`),
+  keyGenerator: (req) => (req.userId ? `user:${req.userId}` : `ip:${ipKey(req)}`),
   message: limitMessage('Trop de tentatives de changement de mot de passe. Réessayez dans 15 minutes.')
 });
