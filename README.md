@@ -60,6 +60,10 @@ FRONTEND_URL=https://basic002.github.io
 > `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
 >
 > **CORS** : seules les origines exactes listées sont autorisées (`https://basic002.github.io`, plus `localhost` hors production). Ajoutez d'autres front-ends dans `FRONTEND_URL`, séparés par des virgules.
+>
+> **Limites de débit** (réponse `429` en JSON) : connexion 10 échecs / 15 min par IP et par compte, inscription 5 / heure par IP, changement de mot de passe 5 échecs / 15 min, et 500 requêtes / 15 min par IP sur toute l'API. Les compteurs sont en mémoire (remis à zéro au redémarrage).
+>
+> **`TRUST_PROXY`** (optionnel, défaut `1`) : nombre de proxys devant l'application, utilisé pour connaître l'IP réelle du visiteur. `GET /api/health/ip` renvoie l'IP vue par le serveur : elle doit correspondre à votre IP publique. Ne jamais utiliser `true`.
 
 ---
 
