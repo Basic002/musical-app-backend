@@ -1,6 +1,5 @@
 import crypto from 'crypto';
-
-const SECRET = process.env.SESSION_SECRET || 'musical_app_secret_goth_vibes_2026';
+import { SESSION_SECRET as SECRET } from './secret.js';
 
 /**
  * Crée un jeton d'authentification signé HMAC-SHA256
